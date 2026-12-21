@@ -1,0 +1,110 @@
+# 🐍 SKYLORD / CobraStrike
+
+Authorized red-team **lab** tooling: an MCP server that wraps the standard
+pentest toolchain behind hard scope gates, plus a headless CLI and a web
+console that drive it.
+
+> **Authorized use only.** Every network-touching tool is scope-checked in
+> server code (`COBRA_ALLOWED_SCOPE`); an empty scope denies everything. The
+> GUI and CLI are just clients — they cannot bypass the server's gates.
+
+## Components
+
+| Piece | What it is |
+|---|---|
+| `cobra-mcp.js` | The MCP server — **60 tools** (recon, web, creds, payloads, capture, lateral, C2, stealth, ops, brain/mission memory). Speaks stdio JSON-RPC; zero npm deps, Node ≥ 18. |
+| `cobra.js` | Headless CLI client (`run` / `mission` / `chat` / `models` / `setup` / `tools` / `doctor`). |
+| `gui/` | Zero-dependency web console (chain-of-thought stream, model routing, mission builder, brain editor, loot browser, tool playground). See `gui/README.md`. |
+| `brain/` | Engagement memory: `BRAIN.md` (living document), `missions/*.mission.md` (objectives/scope/ROE), `playbooks/` (procedure guides). |
+| `tradecraft/` | Technique guides the agent consults (`01-recon` … `11-evasion`). |
+| `loot/` | All tool output lands here, timestamped. `loot/keys/` holds engagement keypairs + C2 keyfiles (0700/0600); `loot/brain-archive/` holds brains archived on mission switch. |
+| `scripts/` | `install.sh` (toolchain installer), `skylord-gui.sh` (console launcher), `mkegg.sh` (self-extracting implant builder used by `payload_egg_build`). |
+
+## Quick start (Parrot / Debian)
+
+```bash
+scripts/install.sh            # core toolchain the server probes for (idempotent)
+scripts/install.sh --all      # + wireless / AD / metasploit / webplus profiles
+
+# API key for the agent's model (GUI Settings also works):
+mkdir -p ~/.config/cobra && echo 'OPENROUTER_API_KEY=sk-or-…' > ~/.config/cobra/credentials && chmod 600 ~/.config/cobra/credentials
+
+scripts/skylord-gui.sh        # console on http://127.0.0.1:7737
+# …or headless:
+node cobra.js setup --save-key
+node cobra.js doctor
+node cobra.js mission brain/missions/hunter.mission.md
+```
+
+## Scope & gates (server env)
+
+Set via the GUI's MCP panel, `~/.config/skylord/config.json`, or env:
+
+| Knob | Meaning |
+|---|---|
+| `COBRA_ALLOWED_SCOPE` | CIDRs/hosts the tools may touch. **Empty = deny-all.** `.onion` targets also require `tor=1` per call. |
+| `COBRA_ALLOW_INTERNET` | Egress beyond scope (whois, public GSRN relay, tool fetch). |
+| `COBRA_ENABLE_TUNNELS` | SSH SOCKS tunnels + gsocket C2. |
+| `COBRA_ENABLE_SHELL` | `shell_run` on the operator box (GUI defaults this ON). |
+| `COBRA_ENABLE_PROXY` | tor routing for recon/web/creds/C2 tools. |
+| `COBRA_LOOT_DIR` / `COBRA_BRAIN_PATH` | Where loot and the brain live (default `loot/`, `brain/BRAIN.md`). |
+| `COBRA_SEAL_PASSPHRASE` | Passphrase source for `loot_seal` (preferred over the tool arg). |
+| `GS_HOST` / `GS_PORT` | Self-hosted gsocket relay inside scope (else public GSRN + internet gate). |
+
+
+## Missions & the brain
+
+- Missions are markdown files in `brain/missions/` (copy `TEMPLATE.mission.md`).
+  The GUI mission builder writes the same format; files are the interchange.
+- `mission_begin <file>` seeds the objective into the brain. **Switching to a
+  different mission archives the old brain to `loot/brain-archive/` and resets
+  the per-target sections** (Target Profile, Attack Surface, Credentials,
+  Access, Attempted & Failed, Hypotheses, Loot Index, Cleanup Checklist) — only
+  `Lessons Learned` carries over. Re-beginning the same mission continues the
+  engagement; `mission_begin(file, reset=true)` forces a fresh brain.
+- The agent updates the brain after every phase (`brain_read` → `brain_write` /
+  `brain_append`). Raw output goes to loot files; the brain holds terse pointers.
+- Engagement end: `opsec_cleanup` → `engagement_report` → `loot_seal`
+  (gpg-encrypted bundle of loot + brain for handoff).
+
+## Tool families (60)
+
+- **Recon:** nmap fast/full/service/vuln/udp, dns, whois, smb enum
+- **Web:** ffuf/gobuster dir brute, nikto, sqlmap
+- **Creds:** hydra (throttled), john, hashcat
+- **Exploit/payload:** searchsploit, local privesc sweep, `payload_egg_build`
+  (mkegg self-extractor — stages in /dev/shm on the target, self-cleans),
+  `payload_serve`, `exfil_upserv_start`
+- **Capture:** tcpdump/tshark/nc listener sessions
+- **Lateral:** `exec_ssh`, `ssh_key_setup` (engagement keypairs in `loot/keys/`),
+  SOCKS tunnels (`via=`), tor routing (`tor=1`)
+- **C2 (gsocket):** `c2_gs_secret` / `c2_gs_deploy` (auto-deploy to target
+  `/dev/shm`, masqueraded, self-restarting watchdog) / `c2_gs_shell` /
+  `c2_gs_socks_start` / `c2_gs_list`
+- **Stealth (target-side, over SSH):** `stealth_shred`, `stealth_logclean`
+  (pattern scrub + mtime restore), `stealth_timestomp` (original mtime
+  recorded for restoration), `stealth_hide_pid` (/proc over-mount) — all
+  recorded in the brain Cleanup Checklist
+- **Ops:** `engagement_report`, `loot_seal`, `opsec_cleanup`, sessions,
+  profiles (`profile_list`/`profile_check`)
+- **Memory:** `brain_read`/`brain_write`/`brain_append`,
+  `mission_read`/`mission_begin`, targets, `loot_path`
+
+## Loopback dry-run (no real target, no API spend)
+
+```bash
+sudo systemctl start ssh              # loopback stand-in (key in ~/.ssh/id_ed25519)
+node gui/test/mock-llm.mjs            # 4-call smoke test on :9911
+node gui/test/mock-fullchain.mjs      # full chain: recon → foothold → root → C2 → exfil → cleanup
+```
+
+Point `COBRA_BRAIN_PATH` at a throwaway brain (e.g. `brain/BRAIN.dryrun.md`)
+and scope at `127.0.0.1/32` so the real brain/scope stay untouched.
+
+## Security notes
+
+- GUI binds 127.0.0.1 with no auth — don't expose it; SSH-forward instead.
+- Keys/secrets live only in `~/.config/*` (0600) and `loot/keys/`; tool state
+  stores 4-char labels, never secrets.
+- The scope guard is server-side: out-of-scope targets are refused by
+  `cobra-mcp.js` no matter which client asks.

@@ -1,0 +1,35 @@
+# ── Engagement data — NEVER commit ──────────────────────────────
+# All tool output, engagement keypairs, C2 keyfiles, archived brains.
+loot/*
+!loot/.gitkeep
+!loot/keys/
+loot/keys/*
+!loot/keys/.gitkeep
+!loot/brain-archive/
+loot/brain-archive/*
+!loot/brain-archive/.gitkeep
+
+# Brain files are living engagement memory (targets, creds, access).
+brain/BRAIN.md
+brain/BRAIN.dryrun.md
+brain/missions/*.mission.md
+!brain/missions/TEMPLATE.mission.md
+
+# ── Secrets / credentials ───────────────────────────────────────
+credentials
+*.credentials
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+*.ppk
+.env
+.env.*
+
+# ── OS / editor / node cruft ────────────────────────────────────
+node_modules/
+*.log
+nohup.out
+.DS_Store
+*~
+*.swp

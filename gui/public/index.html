@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SKYLORD — CobraStrike Console</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">SKY<span class="brand-accent">LORD</span> <span class="brand-sub">// cobra console</span></div>
+  <div class="pills">
+    <span id="pill-mcp" class="pill">MCP …</span>
+    <span id="pill-key" class="pill">KEY …</span>
+    <span id="pill-model" class="pill">model —</span>
+    <span id="pill-scope" class="pill warn">scope: unset</span>
+  </div>
+  <button id="btn-settings" class="ghost">⚙ Settings</button>
+</header>
+
+<main>
+  <aside id="left">
+    <section class="card">
+      <h2>Mission Control</h2>
+      <label class="lbl">Mission file (brain/missions/)</label>
+      <select id="mission-select"><option value="">— ad-hoc task —</option></select>
+      <label class="lbl">Task</label>
+      <textarea id="task-input" rows="3" placeholder="e.g. Recon triage 192.168.56.101 and update the brain"></textarea>
+      <div class="row">
+        <select id="policy-select" title="Model routing policy">
+          <option value="auto">Auto (smart + escalate)</option>
+          <option value="economy">Economy (fast-first)</option>
+          <option value="fixed">Fixed tier</option>
+        </select>
+        <select id="tier-select" title="Tier used when routing=fixed">
+          <option value="fast">fast</option>
+          <option value="smart" selected>smart</option>
+          <option value="deep">deep</option>
+          <option value="micro">micro (local)</option>
+        </select>
+      </div>
+      <div class="row">
+        <button id="btn-run" class="primary">▶ Run</button>
+        <button id="btn-stop" class="danger" disabled>■ Stop</button>
+      </div>
+      <div id="run-stats" class="muted small"></div>
+    </section>
+
+    <section class="card">
+      <h2>MCP Server</h2>
+      <label class="lbl">Allowed scope (CIDRs / domains, comma-separated)</label>
+      <input id="scope-input" placeholder="192.168.56.0/24,lab.local">
+      <div class="gates">
+        <label><input type="checkbox" id="gate-internet"> Internet egress</label>
+        <label><input type="checkbox" id="gate-tunnels"> Tunnels / C2</label>
+        <label><input type="checkbox" id="gate-shell"> Local shell</label>
+        <label><input type="checkbox" id="gate-proxy"> Tor proxy</label>
+      </div>
+      <button id="btn-mcp-restart" class="ghost">↻ Apply &amp; restart MCP</button>
+      <div id="mcp-info" class="muted small"></div>
+    </section>
+
+    <section class="card grow">
+      <h2>Logs</h2>
+      <div id="logs" class="mono small"></div>
+    </section>
+  </aside>
+
+  <section id="center">
+    <div id="stream"><div class="empty-hint">SKYLORD ready. Set the scope, pick a mission, hit <b>Run</b>.<br>Chain-of-thought, tool calls, and model switches stream here.</div></div>
+  </section>
+
+  <aside id="right">
+    <div class="tabs">
+      <button class="tab" data-tab="mission">Mission</button>
+      <button class="tab active" data-tab="brain">Brain</button>
+      <button class="tab" data-tab="loot">Loot</button>
+      <button class="tab" data-tab="tools">Tools</button>
+    </div>
+    <div id="tab-mission" class="tabpane">
+      <label class="lbl">Load existing</label>
+      <select id="mise-load"><option value="">— new mission —</option></select>
+      <label class="lbl">Mission name (saved as &lt;name&gt;.mission.md)</label>
+      <input id="mise-name" placeholder="hunter">
+      <label class="lbl">Objective — one sentence</label>
+      <input id="mise-objective" placeholder="Get the root flag on 192.168.56.10">
+      <label class="lbl">Success criteria (one per line)</label>
+      <textarea id="mise-criteria" rows="2" placeholder="root flag captured"></textarea>
+      <label class="lbl">Targets — must fit COBRA_ALLOWED_SCOPE (one per line)</label>
+      <textarea id="mise-targets" rows="2" placeholder="192.168.56.119"></textarea>
+      <label class="lbl">Excluded — do NOT touch (one per line)</label>
+      <textarea id="mise-excluded" rows="2"></textarea>
+      <div class="row">
+        <label class="lbl">Stealth level
+          <select id="mise-stealth">
+            <option value="quiet" selected>quiet</option>
+            <option value="moderate">moderate</option>
+            <option value="loud-ok">loud-ok</option>
+          </select>
+        </label>
+        <label class="lbl">Time box
+          <input id="mise-timebox" placeholder="1 hour">
+        </label>
+      </div>
+      <label class="lbl">Allowed techniques</label>
+      <input id="mise-techniques" placeholder="anything needed / no DoS / no brute-force lockouts">
+      <label class="lbl">Internet access from target</label>
+      <select id="mise-internet">
+        <option value="unknown" selected>unknown</option>
+        <option value="yes">yes</option>
+        <option value="no">no</option>
+      </select>
+      <label class="lbl">Starting information (creds, URLs, hints — one per line)</label>
+      <textarea id="mise-starting" rows="3" placeholder="user hank / pass kingofthehill"></textarea>
+      <label class="lbl">Deliverables (one per line)</label>
+      <textarea id="mise-deliverables" rows="2" placeholder="persistent access, documented for cleanup"></textarea>
+      <label class="lbl">Notes</label>
+      <textarea id="mise-notes" rows="2"></textarea>
+      <div class="row">
+        <button id="btn-mise-new" class="ghost small-btn">✚ New</button>
+        <button id="btn-mise-save" class="primary small-btn">💾 Save</button>
+        <button id="btn-mise-del" class="danger small-btn">🗑 Delete</button>
+      </div>
+      <div id="mise-status" class="muted small"></div>
+    </div>
+    <div id="tab-brain" class="tabpane active">
+      <div class="row" style="margin-bottom:4px">
+        <button id="btn-brain-refresh" class="ghost small-btn">↻ refresh</button>
+        <button id="btn-brain-edit" class="ghost small-btn">✎ edit</button>
+        <button id="btn-brain-save" class="primary small-btn hidden">💾 save</button>
+        <button id="btn-brain-cancel" class="ghost small-btn hidden">cancel</button>
+      </div>
+      <div id="brain-hint" class="muted small hidden">⚠ the agent overwrites the brain during runs — edit between runs.</div>
+      <pre id="brain-view" class="mono small"></pre>
+      <textarea id="brain-edit" rows="26" class="mono small hidden"></textarea>
+    </div>
+    <div id="tab-loot" class="tabpane">
+      <div id="loot-path" class="mono small muted"></div>
+      <ul id="loot-list" class="mono small"></ul>
+      <pre id="loot-view" class="mono small"></pre>
+    </div>
+    <div id="tab-tools" class="tabpane">
+      <input id="tool-filter" placeholder="filter tools…">
+      <ul id="tool-list" class="mono small"></ul>
+      <div id="playground" class="hidden">
+        <h3 id="pg-name"></h3>
+        <p id="pg-desc" class="muted small"></p>
+        <textarea id="pg-args" rows="4" placeholder='{"target":"192.168.56.101"}'></textarea>
+        <button id="pg-run" class="primary small-btn">Call tool</button>
+        <pre id="pg-result" class="mono small"></pre>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<div id="settings-modal" class="modal hidden">
+  <div class="modal-box">
+    <h2>Settings</h2>
+    <h3>Providers</h3>
+    <div id="providers-form"></div>
+    <h3>Model tiers</h3>
+    <div id="tiers-form"></div>
+    <h3>Agent</h3>
+    <div class="row wrap">
+      <label class="lbl">Max turns <input id="cfg-maxturns" type="number" min="1" max="200"></label>
+      <label class="lbl">Temperature <input id="cfg-temperature" type="number" step="0.05" min="0" max="2"></label>
+      <label class="lbl">Max tokens <input id="cfg-maxtokens" type="number" step="1024" min="1024"></label>
+    </div>
+    <div class="row">
+      <button id="btn-save-settings" class="primary">Save</button>
+      <button id="btn-close-settings" class="ghost">Close</button>
+    </div>
+    <p class="muted small">Keys live in <span class="mono">~/.config/skylord/config.json</span> (0600). Fallbacks:
+    <span class="mono">$OPENROUTER_API_KEY</span> and the cobra CLI keyfile are picked up automatically.
+    Point the <b>local</b> provider at Ollama / llama.cpp / LM Studio for the future micro-AI tier.</p>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
