@@ -108,3 +108,8 @@ and scope at `127.0.0.1/32` so the real brain/scope stay untouched.
   stores 4-char labels, never secrets.
 - The scope guard is server-side: out-of-scope targets are refused by
   `cobra-mcp.js` no matter which client asks.
+
+## License & responsible use
+
+[MIT](LICENSE) — authorized lab use only. See [SECURITY.md](SECURITY.md) for
+the use policy and how to report vulnerabilities privately.
