@@ -33413,6 +33413,10 @@ Scope: ${"${SCOPE}"}
                                   planning from memory and before a brain_write
 - brain_write <full md>        rewrite the ENTIRE brain (brain_read first, fold in updates)
 - brain_append <note>          append a terse dated note (Lessons Learned)
+- tradecraft_read <guide>      technique guide (05-stealth.md or just 05); reply header
+                                   shows the abs tradecraft dir — vendor/ scripts source+run
+                                   in one shell_run (e.g. ghostip)
+- playbook_read <name>         engagement playbook (recon-triage ... c2-gsocket)
 
 ## Missions
 - Missions are markdown files in the missions dir (next to the brain).
@@ -33525,6 +33529,29 @@ function registerResources(server) {
       return textResource(uri.href, "(access denied)");
     return textResource(uri.href, readFileSafe(p));
   });
+  server.resource("playbook", new ResourceTemplate("cobra://playbooks/{name}", {
+    list: async () => {
+      try {
+        const pdir = path9.join(path9.dirname(CONFIG.brainPath), "playbooks");
+        const files = fs7.readdirSync(pdir).filter((f) => f.endsWith(".md"));
+        return {
+          resources: files.map((f) => ({
+            uri: `cobra://playbooks/${f}`,
+            name: f,
+            mimeType: "text/markdown"
+          }))
+        };
+      } catch {
+        return { resources: [] };
+      }
+    }
+  }), async (uri, vars) => {
+    const pdir = path9.join(path9.dirname(CONFIG.brainPath), "playbooks");
+    const p = resolveContained(pdir, String(vars.name));
+    if (!p)
+      return textResource(uri.href, "(access denied)");
+    return textResource(uri.href, readFileSafe(p));
+  });
 }
 
 // build/tools/mission.js
@@ -33557,6 +33584,62 @@ ${available.map((f) => `- ${f}`).join("\n")}` : "(no *.mission.md files \u2014 c
       return text13(`\u26A0\uFE0F mission_read: ${path10.basename(p)} is empty \u2014 tell the operator to fill it in from the template.`);
     }
     return text13(`## Mission: ${path10.basename(p)}
+
+${content}`);
+  });
+}
+function registerKnowledgeTools(server) {
+  const playbooksDir = path10.join(path10.dirname(CONFIG.brainPath), "playbooks");
+  const listFiles = (dir, suffix) => {
+    try {
+      return fs8.readdirSync(dir).filter((f) => f.endsWith(suffix)).sort();
+    } catch {
+      return [];
+    }
+  };
+  // Shorthand: "05", "05-stealth" and "05-stealth.md" all find the same guide.
+  const findDoc = (dir, name, suffix) => {
+    const want = String(name).trim().replace(/\.md$/i, "");
+    const files = listFiles(dir, suffix);
+    const match = files.find((f) => f === `${want}${suffix}`) ?? files.find((f) => f.startsWith(`${want}-`));
+    return { files, match };
+  };
+  server.tool("tradecraft_read", "Read a tradecraft technique guide (ungated, read-only, path-contained to the tradecraft dir). Consult BEFORE using an unfamiliar technique (the doctrine requires it). Accepts the filename (05-stealth.md), the name (05-stealth), or just the number (05). The reply header gives the absolute tradecraft dir — vendored scripts live in its vendor/ subdir, e.g. `source <dir>/vendor/ghostip.sh && nmap ...` inside a single shell_run.", {
+    guide: external_exports.string().describe("Guide filename (05-stealth.md), name (05-stealth), or number (05)")
+  }, async ({ guide }) => {
+    const { files, match } = findDoc(CONFIG.tradecraftDir, guide, ".md");
+    if (!match) {
+      return text13(`⚠️ tradecraft_read: no guide matching '${guide}'
+Tradecraft directory: ${CONFIG.tradecraftDir}
+` + (files.length ? `Available guides:
+${files.map((f) => `- ${f}`).join("\n")}` : "(no *.md guides found — is COBRA_TRADECRAFT_DIR set correctly?)"));
+    }
+    const p = resolveContained(CONFIG.tradecraftDir, match);
+    if (!p)
+      return text13(`⛔ tradecraft_read: access denied — '${guide}' escapes the tradecraft directory`);
+    const content = fs8.readFileSync(p, "utf8");
+    return text13(`Tradecraft directory: ${CONFIG.tradecraftDir}
+Vendored scripts (source+run in one shell_run): ${path10.join(CONFIG.tradecraftDir, "vendor")}
+
+## Guide: ${match}
+
+${content}`);
+  });
+  server.tool("playbook_read", "Read an engagement playbook (ungated, read-only, path-contained to brain/playbooks). Playbooks are procedure guides: recon-triage, web-assessment, credential-attack, lateral-movement, linux-privesc, c2-gsocket. Accepts the filename or the name without .md.", {
+    name: external_exports.string().describe("Playbook filename (c2-gsocket.md) or name (c2-gsocket)")
+  }, async ({ name }) => {
+    const { files, match } = findDoc(playbooksDir, name, ".md");
+    if (!match) {
+      return text13(`⚠️ playbook_read: no playbook matching '${name}'
+Playbooks directory: ${playbooksDir}
+` + (files.length ? `Available playbooks:
+${files.map((f) => `- ${f}`).join("\n")}` : "(no *.md playbooks found)"));
+    }
+    const p = resolveContained(playbooksDir, match);
+    if (!p)
+      return text13(`⛔ playbook_read: access denied — '${name}' escapes the playbooks directory`);
+    const content = fs8.readFileSync(p, "utf8");
+    return text13(`## Playbook: ${match}
 
 ${content}`);
   });
@@ -33799,7 +33882,7 @@ WORKFLOW:
 3. Run standard tools; all output goes to loot files.
 4. Read loot summaries; pull detail only as needed.
 5. Update the brain after every phase \u2014 brain_read first (your context snapshot is stale), then brain_write (full document) or brain_append (quick note).
-6. Consult tradecraft/ guides for techniques (cobra://tradecraft/{guide}).
+6. Consult tradecraft_read <guide> before unfamiliar techniques (05-stealth, 07-creds, ...); playbook_read <name> for procedure playbooks.
 7. Plan the next move from evidence toward the mission objective.`));
   server.prompt("recon-triage", "Pick scan depth from fscan \u2192 portscan \u2192 svcscan progression.", { target: external_exports.string().optional() }, async ({ target }) => promptText(`Run recon triage${target ? ` against ${target}` : " against the active target"} (must be in scope: ${scopeSummary()}).
 
@@ -34021,6 +34104,7 @@ async function main() {
   registerProfileTools(server);
   registerBrainTools(server);
   registerMissionTools(server);
+  registerKnowledgeTools(server);
   registerMemoryTools(server);
   registerResources(server);
   registerPrompts(server);

@@ -364,6 +364,7 @@ TOOL USE
 - One phase at a time: recon -> enumerate -> exploit -> escalate, per the mission objective.
 - Tool arguments must be a single STRICT JSON object: inside string values escape double quotes as \" and newlines as \n. Prefer single quotes inside shell commands (grep 'NOPASSWD' /etc/sudoers) so no escaping is needed.
 - Parallelize independent read-only recon calls in one turn when sensible.
+- Consult tradecraft (tradecraft_read, e.g. 05-stealth) and playbooks (playbook_read) before unfamiliar techniques.
 - After ${CONFIG.agent.checkpointEvery} non-brain tool calls you will get a [checkpoint] nudge: brain_read, then brain_write the current state.
 
 COMPLETION
@@ -476,6 +477,7 @@ class AgentRun extends EventEmitter {
     await grab("cobra://brain", "CURRENT BRAIN (snapshot — goes stale after brain_write)");
     await grab("cobra://capabilities", "PROBED CAPABILITIES");
     await grab("cobra://target", "ACTIVE TARGET", 2000);
+    await grab("cobra://tradecraft/INDEX.md", "TRADECRAFT INDEX (fetch full guides with tradecraft_read, playbooks with playbook_read)");
     return blocks;
   }
 

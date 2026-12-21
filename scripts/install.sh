@@ -2,7 +2,7 @@
 # SKYLORD installer — prepares any Parrot OS (Debian-based) box to run the
 # CobraStrike MCP server + SKYLORD console. Idempotent: safe to re-run.
 #
-#   scripts/install.sh              # core toolchain (what the 60 tools probe for)
+#   scripts/install.sh              # core toolchain (what the 62 tools probe for)
 #   scripts/install.sh --wireless   # + wireless profile binaries
 #   scripts/install.sh --ad         # + Active Directory profile binaries
 #   scripts/install.sh --exploit    # + metasploit-framework (BIG)

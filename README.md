@@ -12,11 +12,11 @@ console that drive it.
 
 | Piece | What it is |
 |---|---|
-| `cobra-mcp.js` | The MCP server — **60 tools** (recon, web, creds, payloads, capture, lateral, C2, stealth, ops, brain/mission memory). Speaks stdio JSON-RPC; zero npm deps, Node ≥ 18. |
+| `cobra-mcp.js` | The MCP server — **62 tools** (recon, web, creds, payloads, capture, lateral, C2, stealth, ops, brain/mission memory, tradecraft/playbook knowledge). Speaks stdio JSON-RPC; zero npm deps, Node ≥ 18. |
 | `cobra.js` | Headless CLI client (`run` / `mission` / `chat` / `models` / `setup` / `tools` / `doctor`). |
 | `gui/` | Zero-dependency web console (chain-of-thought stream, model routing, mission builder, brain editor, loot browser, tool playground). See `gui/README.md`. |
 | `brain/` | Engagement memory: `BRAIN.md` (living document), `missions/*.mission.md` (objectives/scope/ROE), `playbooks/` (procedure guides). |
-| `tradecraft/` | Technique guides the agent consults (`01-recon` … `11-evasion`). |
+| `tradecraft/` | Technique guides the agent consults via `tradecraft_read` (`01-recon` … `11-evasion`); `vendor/` holds local copies of sourced scripts (ghostip.sh). |
 | `loot/` | All tool output lands here, timestamped. `loot/keys/` holds engagement keypairs + C2 keyfiles (0700/0600); `loot/brain-archive/` holds brains archived on mission switch. |
 | `scripts/` | `install.sh` (toolchain installer), `skylord-gui.sh` (console launcher), `mkegg.sh` (self-extracting implant builder used by `payload_egg_build`). |
 
@@ -67,7 +67,7 @@ Set via the GUI's MCP panel, `~/.config/skylord/config.json`, or env:
 - Engagement end: `opsec_cleanup` → `engagement_report` → `loot_seal`
   (gpg-encrypted bundle of loot + brain for handoff).
 
-## Tool families (60)
+## Tool families (62)
 
 - **Recon:** nmap fast/full/service/vuln/udp, dns, whois, smb enum
 - **Web:** ffuf/gobuster dir brute, nikto, sqlmap
@@ -89,6 +89,8 @@ Set via the GUI's MCP panel, `~/.config/skylord/config.json`, or env:
   profiles (`profile_list`/`profile_check`)
 - **Memory:** `brain_read`/`brain_write`/`brain_append`,
   `mission_read`/`mission_begin`, targets, `loot_path`
+- **Knowledge:** `tradecraft_read` (technique guides by number or name),
+  `playbook_read` (engagement playbooks)
 
 ## Loopback dry-run (no real target, no API spend)
 
