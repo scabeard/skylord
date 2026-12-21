@@ -95,6 +95,15 @@ loopback stand-in. Prep: `sudo systemctl start ssh`, a key in
 internet+tunnels+shell on, and point `COBRA_BRAIN_PATH` at a throwaway brain
 (Settings or `~/.config/skylord/config.json`) so the real brain isn't clobbered.
 
+Both mocks are CHAMELEON-veil-aware: they answer with aliased tool names when
+the request's tools are veiled, so dry-runs exercise the de-alias round-trip.
+Two more checks (also keyless):
+
+```bash
+node gui/test/chameleon-check.mjs  # veil table coverage, live tools/list denylist, cobra.js sync
+node gui/test/chameleon-e2e.mjs    # captures the real provider wire in both modes, asserts shroud+veil
+```
+
 ## Security notes
 
 - Binds **127.0.0.1** by default; there is no auth. Don't expose it; SSH port-forward

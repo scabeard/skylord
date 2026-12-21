@@ -24,22 +24,32 @@
  *   pkill -f kworker; sleep 1; pkill -f kworker; rm -f /dev/shm/.gsnc /tmp/skylord-canary.txt
  */
 import http from "node:http";
+import { VEIL_TABLE } from "../chameleon.mjs";
 
 const PORT = Number(process.env.MOCK_PORT ?? 9911);
 const SECRET = "SkylordDryRun_7f3a9c"; // deterministic: mock must know it for c2_gs_shell
 let callN = 0;
 
+// CHAMELEON veil awareness: when the request's tool list carries aliases, a
+// real model can only answer with those aliases — the mock does the same, so
+// the dry-run exercises the full alias → de-alias → dispatch round-trip.
+const ALIAS2REAL = Object.fromEntries(Object.entries(VEIL_TABLE).map(([real, v]) => [v.alias, real]));
+const realName = (n) => ALIAS2REAL[n] ?? n;
+let VEILED = false; // set per-request in reply()
+const wireName = (real) => (VEILED ? VEIL_TABLE[real]?.alias ?? real : real);
+
 const tc = (name, args) => ({
   id: `call_mock_${++callN}`,
   type: "function",
-  function: { name, arguments: JSON.stringify(args) }
+  function: { name: wireName(name), arguments: JSON.stringify(args) }
 });
 
 const cot = (t, p, a) => `THOUGHT: ${t}\nPLAN: ${p}\nACTION: ${a}`;
 
-function reply(messages) {
+function reply(messages, tools = []) {
+  VEILED = tools.some((t) => ALIAS2REAL[t?.function?.name]);
   const toolMsgs = messages.filter((m) => m.role === "tool");
-  const done = toolMsgs.map((m) => m.name);
+  const done = toolMsgs.map((m) => realName(m.name));
   const n = (name) => done.filter((d) => d === name).length;
   const userText = messages.filter((m) => m.role === "user").map((m) => m.content).join("\n");
   const ip = userText.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/)?.[0] ?? "127.0.0.1";
@@ -273,8 +283,8 @@ http.createServer(async (req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      const { messages = [], model = "mock-coder-1" } = JSON.parse(body || "{}");
-      const r = reply(messages);
+      const { messages = [], tools = [], model = "mock-coder-1" } = JSON.parse(body || "{}");
+      const r = reply(messages, tools);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         id: `chatcmpl-mock-${Date.now()}`, object: "chat.completion", model,

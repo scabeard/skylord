@@ -111,6 +111,35 @@ and scope at `127.0.0.1/32` so the real brain/scope stay untouched.
 - The scope guard is server-side: out-of-scope targets are refused by
   `cobra-mcp.js` no matter which client asks.
 
+### 🦎 CHAMELEON — what the LLM API provider sees
+
+Every agent turn sends your API key (unavoidable), HTTP headers, the tool
+schemas, and the conversation to the model provider. CHAMELEON shrinks the
+first and third of those; it is **on by default** in the GUI and CLI:
+
+- **Header shroud** — no `HTTP-Referer` at all; `X-Title` and `User-Agent`
+  carry a random per-session codename from reptile+alien wordlists
+  (`xeno-taipan-9f2c`) instead of "Skylord Console" / "CobraStrike" / `node`.
+- **Tool veil** — the provider sees neutral aliases (`stealth_shred` →
+  `file_purge`, `c2_gs_deploy` → `channel_open`, `recon_fast_scan` →
+  `survey_quick`) and sanitized schemas (`target`→host, `beacon`→channel,
+  tool-brand names removed) instead of the red-team runbook. Tool calls are
+  de-aliased on return (unknown names pass through, so nothing breaks); the
+  operator UI, logs, brain and loot always show **real** names.
+
+Knobs: GUI Settings → 🦎 CHAMELEON (shows your session codename), or config
+`chameleon: { headers, veil }` (`~/.config/skylord/config.json` /
+`~/.config/cobra/config.json`). Env: `COBRA_CHAMELEON=0` (all off),
+`COBRA_CHAMELEON_VEIL=0` (veil only), `COBRA_CHAMELEON_NAME=<n>` (pin a name).
+
+**Honest limit:** conversation *content* — mission text, brain, loot output —
+still flows to the provider. For full privacy point the tiers at a local
+model (Ollama / llama.cpp / LM Studio).
+
+Verify: `node gui/test/chameleon-check.mjs` (coverage, denylist over a live
+`tools/list`, cobra.js sync) and `node gui/test/chameleon-e2e.mjs` (captures
+the real wire in both modes against the mock — no API key, no spend).
+
 ## License & responsible use
 
 [MIT](LICENSE) — authorized lab use only. See [SECURITY.md](SECURITY.md) for

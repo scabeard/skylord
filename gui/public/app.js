@@ -480,6 +480,10 @@ async function openSettings() {
   $("cfg-maxturns").value = cfg.agent.maxTurns;
   $("cfg-temperature").value = cfg.agent.temperature;
   $("cfg-maxtokens").value = cfg.agent.maxTokens;
+  const cham = cfg.chameleon ?? {};
+  $("cfg-cham-headers").checked = cham.headers !== false;
+  $("cfg-cham-veil").checked = cham.veil !== false;
+  $("cfg-cham-name").textContent = cham.codename ?? "—";
   $("settings-modal").classList.remove("hidden");
 }
 
@@ -488,6 +492,9 @@ async function saveSettings() {
     maxTurns: Number($("cfg-maxturns").value) || 40,
     temperature: Number($("cfg-temperature").value),
     maxTokens: Number($("cfg-maxtokens").value) || 16384
+  }, chameleon: {
+    headers: $("cfg-cham-headers").checked,
+    veil: $("cfg-cham-veil").checked
   } };
   document.querySelectorAll("[data-prov]").forEach((i) => {
     body.providers[i.dataset.prov] ??= {};

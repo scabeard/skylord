@@ -18,6 +18,7 @@ import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
+import { makeCodename, shroudHeaders, Veil } from "./chameleon.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -82,6 +83,10 @@ function defaultConfig() {
       micro: { provider: "local",      model: "qwen2.5-coder:7b" }
     },
     routing: { policy: "auto", fixedTier: "smart" }, // auto | economy | fixed
+    // CHAMELEON 🦎 API-provider shroud: randomize identifying headers and veil
+    // tool names/descriptions on the wire. Env killswitches: COBRA_CHAMELEON=0
+    // (both off), COBRA_CHAMELEON_VEIL=0 (veil only), COBRA_CHAMELEON_NAME=<n>.
+    chameleon: { headers: true, veil: true },
     agent: { maxTurns: 40, temperature: 0.2, maxTokens: 16384, checkpointEvery: 8, checkpointCap: 4 },
     server: {
       command: process.execPath,
@@ -158,8 +163,20 @@ function maskedConfig() {
     p.apiKeyHint = key ? `…${key.slice(-4)}` : "";
     delete p.apiKey;
   }
+  c.chameleon = { ...(c.chameleon ?? {}), codename: CHAMELEON.codename };
   return c;
 }
+// ---------------------------------------------------------------------------
+// CHAMELEON 🦎 — what the LLM API provider sees. Codename is random per
+// process (stable for the session); flags read CONFIG live so the Settings
+// toggles apply without a restart. Env wins over config for killswitches.
+// ---------------------------------------------------------------------------
+const envOff = (name) => ["0", "false", "off", "no"].includes((process.env[name] ?? "").trim().toLowerCase());
+const CHAMELEON = {
+  codename: process.env.COBRA_CHAMELEON_NAME?.trim() || makeCodename(),
+  get headers() { return !envOff("COBRA_CHAMELEON") && CONFIG.chameleon?.headers !== false; },
+  get veil() { return !envOff("COBRA_CHAMELEON") && !envOff("COBRA_CHAMELEON_VEIL") && CONFIG.chameleon?.veil !== false; }
+};
 // ---------------------------------------------------------------------------
 // MCP stdio client (JSON-RPC 2.0, newline-delimited) — no SDK required.
 // ---------------------------------------------------------------------------
@@ -286,7 +303,10 @@ async function chatCompletion({ tierId, messages, tools, signal }) {
 
   const headers = { "Content-Type": "application/json" };
   if (key) headers["Authorization"] = `Bearer ${key}`;
-  if (tier.provider === "openrouter") {
+  if (CHAMELEON.headers) {
+    // 🦎 shroud: no HTTP-Referer at all; codename X-Title/User-Agent.
+    Object.assign(headers, shroudHeaders(CHAMELEON.codename));
+  } else if (tier.provider === "openrouter") {
     headers["HTTP-Referer"] = "https://localhost/skylord";
     headers["X-Title"] = "Skylord Console";
   }
@@ -317,6 +337,7 @@ async function listModels(providerId) {
   const { key } = resolveKey(providerId);
   const headers = {};
   if (key) headers["Authorization"] = `Bearer ${key}`;
+  if (CHAMELEON.headers) Object.assign(headers, shroudHeaders(CHAMELEON.codename));
   const res = await fetch(`${provider.baseUrl.replace(/\/+$/, "")}/models`, { headers });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
@@ -511,7 +532,11 @@ class AgentRun extends EventEmitter {
 
   async run() {
     this.state = "running";
-    this.openaiTools = mcp.listTools().map((t) => ({
+    // 🦎 CHAMELEON veil: the provider sees neutral aliases + sanitized schemas;
+    // dispatch de-aliases back to real tool names. Unknown names pass through.
+    this.veil = CHAMELEON.veil ? new Veil(mcp.listTools()) : null;
+    const wireTools = this.veil ? this.veil.veilTools(mcp.listTools()) : mcp.listTools();
+    this.openaiTools = wireTools.map((t) => ({
       type: "function",
       function: { name: t.name, description: t.description ?? "", parameters: t.inputSchema ?? { type: "object" } }
     }));
@@ -560,7 +585,8 @@ class AgentRun extends EventEmitter {
         }
 
         for (const call of calls) {
-          const name = call.function?.name ?? "unknown";
+          const wireName = call.function?.name ?? "unknown"; // what the provider saw (alias if veiled)
+          const name = this.veil ? this.veil.deveilName(wireName) : wireName; // real tool name
           const rawArgs = call.function?.arguments ?? "";
           const parsed = parseToolArgs(rawArgs);
           if (!parsed.ok) {
@@ -568,7 +594,7 @@ class AgentRun extends EventEmitter {
             // (previously the error appeared with no visible tool call).
             this.emitEvt("tool_call", { tool: name, args: rawArgs.length > 4000 ? rawArgs.slice(0, 4000) + "…[truncated echo]" : rawArgs });
             this.emitEvt("tool_result", { tool: name, ok: false, text: `TOOL ARG PARSE ERROR: ${parsed.error}` });
-            this.messages.push({ role: "tool", tool_call_id: call.id, name, content: `TOOL ARG PARSE ERROR: ${parsed.error}. Re-issue as a single strict-JSON object — escape double quotes as \\" and newlines as \\n inside string values (prefer single quotes inside shell commands).` });
+            this.messages.push({ role: "tool", tool_call_id: call.id, name: wireName, content: `TOOL ARG PARSE ERROR: ${parsed.error}. Re-issue as a single strict-JSON object — escape double quotes as \\" and newlines as \\n inside string values (prefer single quotes inside shell commands).` });
             errorStreak++;
             continue;
           }
@@ -595,7 +621,7 @@ class AgentRun extends EventEmitter {
           }
           errorStreak = ok ? 0 : errorStreak + 1;
           this.emitEvt("tool_result", { tool: name, ok, text: text.slice(0, 8000) });
-          this.messages.push({ role: "tool", tool_call_id: call.id, name, content: text.slice(0, 24000) });
+          this.messages.push({ role: "tool", tool_call_id: call.id, name: wireName, content: text.slice(0, 24000) });
           if (this.abort.signal.aborted) throw new Error("aborted by operator");
         }
 
@@ -717,6 +743,7 @@ async function handleApi(req, res, url) {
         return [id, { keySet: Boolean(key), keySource: source, baseUrl: CONFIG.providers[id].baseUrl }];
       })),
       routing: CONFIG.routing, tiers: CONFIG.tiers,
+      chameleon: { codename: CHAMELEON.codename, headers: CHAMELEON.headers, veil: CHAMELEON.veil },
       scope: CONFIG.server.env.COBRA_ALLOWED_SCOPE,
       lootDir: CONFIG.server.env.COBRA_LOOT_DIR,
       logs: LOGS.slice(-60)

@@ -166,6 +166,14 @@
       <label class="lbl">Temperature <input id="cfg-temperature" type="number" step="0.05" min="0" max="2"></label>
       <label class="lbl">Max tokens <input id="cfg-maxtokens" type="number" step="1024" min="1024"></label>
     </div>
+    <h3>🦎 CHAMELEON — what the API provider sees</h3>
+    <div class="row wrap">
+      <label class="lbl"><input id="cfg-cham-headers" type="checkbox"> Shroud client headers (no Referer; codename X-Title/User-Agent)</label>
+      <label class="lbl"><input id="cfg-cham-veil" type="checkbox"> Veil tool names/descriptions on the wire</label>
+    </div>
+    <p class="muted small">Session codename: <span id="cfg-cham-name" class="mono"></span> (new one each restart;
+    pin with <span class="mono">COBRA_CHAMELEON_NAME</span>). Killswitches: <span class="mono">COBRA_CHAMELEON=0</span>,
+    <span class="mono">COBRA_CHAMELEON_VEIL=0</span>. Note: conversation <i>content</i> still goes to the provider — use a local tier for full privacy.</p>
     <div class="row">
       <button id="btn-save-settings" class="primary">Save</button>
       <button id="btn-close-settings" class="ghost">Close</button>
