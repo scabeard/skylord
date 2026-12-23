@@ -17198,6 +17198,16 @@ async function cmdDoctor(overrides) {
     ui.ok(`MCP server up \u2014 ${tools.length} tools available`);
     const target = await mcp.readResource("cobra://target").catch(() => "(unavailable)");
     ui.info(`Server target: ${target}`);
+    // tor readiness preflight — the "is THIS build set up for .onion work?"
+    // check. tor_status is ungated/read-only, safe to call from doctor.
+    const tor = await mcp.callTool("tor_status", {}).catch(() => "");
+    if (tor) {
+      const gate = /COBRA_ENABLE_PROXY: (\S+)/.exec(tor)?.[1] ?? "?";
+      const socks = /SOCKS listener [^:\n]+:\d+: (\S+)/.exec(tor)?.[1] ?? "?";
+      const ctrl = /control port [^:\n]+:\d+: (\S+)/.exec(tor)?.[1] ?? "?";
+      const ready = gate === "on" && socks === "reachable";
+      (ready ? ui.ok : ui.info)(`tor: gate ${gate}, SOCKS ${socks}, control ${ctrl} — ${ready ? "ready for .onion work" : "not tor-ready (see playbook tor-onion / GUI MCP panel)"}`);
+    }
     await mcp.close();
   } catch (err) {
     ui.err(`MCP server: ${err instanceof Error ? err.message : String(err)}`);

@@ -33757,7 +33757,7 @@ Vendored scripts (source+run in one shell_run): ${path10.join(CONFIG.tradecraftD
 
 ${content}`);
   });
-  server.tool("playbook_read", "Read an engagement playbook (ungated, read-only, path-contained to brain/playbooks). Playbooks are procedure guides: recon-triage, web-assessment, credential-attack, lateral-movement, linux-privesc, c2-gsocket. Accepts the filename or the name without .md.", {
+  server.tool("playbook_read", "Read an engagement playbook (ungated, read-only, path-contained to brain/playbooks). Playbooks are procedure guides: recon-triage, web-assessment, credential-attack, lateral-movement, linux-privesc, c2-gsocket, tor-onion. Accepts the filename or the name without .md.", {
     name: external_exports.string().describe("Playbook filename (c2-gsocket.md) or name (c2-gsocket)")
   }, async ({ name }) => {
     const { files, match } = findDoc(playbooksDir, name, ".md");
