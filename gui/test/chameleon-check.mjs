@@ -33,7 +33,7 @@ const mcpSrc = fs.readFileSync(path.join(REPO, "cobra-mcp.js"), "utf8");
 const realTools = [...mcpSrc.matchAll(/server\.tool\("([a-z_0-9]+)"/g)].map((m) => m[1]);
 const realSet = new Set(realTools);
 const tableNames = Object.keys(VEIL_TABLE);
-ok(realTools.length === 62, `cobra-mcp.js exposes 62 tools (found ${realTools.length})`);
+ok(realTools.length === 65, `cobra-mcp.js exposes 65 tools (found ${realTools.length})`);
 const missing = realTools.filter((t) => !VEIL_TABLE[t]);
 const extra = tableNames.filter((t) => !realSet.has(t));
 ok(missing.length === 0, "every real tool has a veil entry", missing.join(", "));
@@ -109,7 +109,7 @@ const collectDescs = (node, acc) => {
     }
 };
 const liveTools = await mcpListTools();
-ok(liveTools.length === 62, `live tools/list returned 62 tools (got ${liveTools.length})`);
+ok(liveTools.length === 65, `live tools/list returned 65 tools (got ${liveTools.length})`);
 const veil = new Veil(liveTools);
 const wireTools = veil.veilTools(liveTools);
 ok(liveTools.every((t) => veil.deveilName(VEIL_TABLE[t.name]?.alias ?? t.name) === t.name),

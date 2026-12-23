@@ -12,7 +12,7 @@ console that drive it.
 
 | Piece | What it is |
 |---|---|
-| `cobra-mcp.js` | The MCP server — **62 tools** (recon, web, creds, payloads, capture, lateral, C2, stealth, ops, brain/mission memory, tradecraft/playbook knowledge). Speaks stdio JSON-RPC; zero npm deps, Node ≥ 18. |
+| `cobra-mcp.js` | The MCP server — **65 tools** (recon, web, creds, payloads, capture, lateral, C2, stealth, ops, brain/mission memory, tradecraft/playbook knowledge). Speaks stdio JSON-RPC; zero npm deps, Node ≥ 18. |
 | `cobra.js` | Headless CLI client (`run` / `mission` / `chat` / `models` / `setup` / `tools` / `doctor`). |
 | `gui/` | Zero-dependency web console (chain-of-thought stream, model routing, mission builder, brain editor, loot browser, tool playground). See `gui/README.md`. |
 | `brain/` | Engagement memory: `BRAIN.md` (living document), `missions/*.mission.md` (objectives/scope/ROE), `playbooks/` (procedure guides). |
@@ -47,9 +47,31 @@ Set via the GUI's MCP panel, `~/.config/skylord/config.json`, or env:
 | `COBRA_ENABLE_TUNNELS` | SSH SOCKS tunnels + gsocket C2. |
 | `COBRA_ENABLE_SHELL` | `shell_run` on the operator box (GUI defaults this ON). |
 | `COBRA_ENABLE_PROXY` | tor routing for recon/web/creds/C2 tools. |
+| `COBRA_TOR_CONTROL` / `COBRA_TOR_CONTROL_PASSWORD` | tor control port (`tor_new_circuit`). Needs `ControlPort` + `HashedControlPassword` in torrc — see `brain/playbooks/tor-onion.md`. |
 | `COBRA_LOOT_DIR` / `COBRA_BRAIN_PATH` | Where loot and the brain live (default `loot/`, `brain/BRAIN.md`). |
 | `COBRA_SEAL_PASSPHRASE` | Passphrase source for `loot_seal` (preferred over the tool arg). |
 | `GS_HOST` / `GS_PORT` | Self-hosted gsocket relay inside scope (else public GSRN + internet gate). |
+
+## Tor / .onion targets
+
+1. Add `.onion` to `COBRA_ALLOWED_SCOPE`, set `COBRA_ENABLE_PROXY=1`, ensure the
+   tor daemon is up (`systemctl start tor` — SOCKS on `127.0.0.1:9050`).
+2. Every network tool takes `tor=1` — **required** for `.onion` (refused
+   otherwise; `.onion` is not directly routable).
+3. Start with `tor_status` (optional `probe=<url>`) — it separates "tor down"
+   from "target down" from "tool flags wrong".
+4. `web_fetch url=http://<v3>.onion/ tor=1` is the cheap first look (native
+   socks5h, remote DNS). Then `recon_*` / `web_*` as usual — routed scans
+   auto-switch nmap to `-sT -T3 --proxies` and bump per-request timeouts.
+5. Everything suddenly failing mid-test? `tor_new_circuit` (needs the control
+   port, see below), then retry.
+6. Hand-rolled shell? `shell_run` refuses unrouted `.onion` commands — use
+   `web_fetch`, or route it yourself (`torsocks`, `proxychains4`,
+   `curl --proxy socks5h://127.0.0.1:9050`).
+
+Full symptom→cause matrix and per-tool recipes: `playbook_read tor-onion`
+(`brain/playbooks/tor-onion.md`), including the one-time ControlPort setup for
+`tor_new_circuit`.
 
 
 ## Missions & the brain
@@ -67,17 +89,18 @@ Set via the GUI's MCP panel, `~/.config/skylord/config.json`, or env:
 - Engagement end: `opsec_cleanup` → `engagement_report` → `loot_seal`
   (gpg-encrypted bundle of loot + brain for handoff).
 
-## Tool families (62)
+## Tool families (65)
 
 - **Recon:** nmap fast/full/service/vuln/udp, dns, whois, smb enum
-- **Web:** ffuf/gobuster dir brute, nikto, sqlmap
+- **Web:** `web_fetch` (curl wrapper — status/headers/title; native socks5h over
+  tor), ffuf/gobuster dir brute, nikto, sqlmap
 - **Creds:** hydra (throttled), john, hashcat
 - **Exploit/payload:** searchsploit, local privesc sweep, `payload_egg_build`
   (mkegg self-extractor — stages in /dev/shm on the target, self-cleans),
   `payload_serve`, `exfil_upserv_start`
 - **Capture:** tcpdump/tshark/nc listener sessions
 - **Lateral:** `exec_ssh`, `ssh_key_setup` (engagement keypairs in `loot/keys/`),
-  SOCKS tunnels (`via=`), tor routing (`tor=1`)
+  SOCKS tunnels (`via=`), tor routing (`tor=1`, `tor_status`, `tor_new_circuit`)
 - **C2 (gsocket):** `c2_gs_secret` / `c2_gs_deploy` (auto-deploy to target
   `/dev/shm`, masqueraded, self-restarting watchdog) / `c2_gs_shell` /
   `c2_gs_socks_start` / `c2_gs_list`

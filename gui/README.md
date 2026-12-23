@@ -47,7 +47,7 @@ missing tools degrade per-tool in the capabilities view.
   needs `shell_run` to improvise payloads); untick to disable. Saved config
   always wins over defaults.
 - **Brain / Loot / Tools tabs** — live brain view (auto-refreshes on brain_write),
-  loot file browser, and a tool playground that calls any of the 62 MCP tools
+  loot file browser, and a tool playground that calls any of the 65 MCP tools
   directly (server gates still apply).
 - **Mission builder** — the Mission tab is where engagements are born: a form for
   objective / success criteria / targets / exclusions / constraints (stealth,

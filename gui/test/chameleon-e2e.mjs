@@ -122,7 +122,7 @@ ok(namesA.has("scope_pin") && namesA.has("survey_quick") && namesA.has("notes_wr
   "provider saw ALIASES (scope_pin, survey_quick, notes_write)");
 ok(!namesA.has("target_set") && !namesA.has("recon_fast_scan") && !namesA.has("brain_write"),
   "provider saw NO real tool names");
-ok(capA.every((c) => c.toolNames.length === 62), "all 62 veiled tools on every request");
+ok(capA.every((c) => c.toolNames.length === 65), "all 65 veiled tools on every request");
 
 // ---------------- RUN B: legacy mode (killswitch) ---------------------------
 console.log("\n▶ RUN B — COBRA_CHAMELEON=0 (legacy)");

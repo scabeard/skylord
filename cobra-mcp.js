@@ -31503,7 +31503,11 @@ function loadConfig() {
     enableTunnels: envBool("COBRA_ENABLE_TUNNELS", false),
     enableShell: envBool("COBRA_ENABLE_SHELL", false),
     enableProxy: envBool("COBRA_ENABLE_PROXY", false),
-    proxyUrl: process.env.COBRA_PROXY ?? "socks5h://127.0.0.1:9050"
+    proxyUrl: process.env.COBRA_PROXY ?? "socks5h://127.0.0.1:9050",
+    // tor control port (tor_new_circuit / tor_status control probe). Password
+    // auth — cookie auth needs read access to /run/tor/control.authcookie.
+    torControl: process.env.COBRA_TOR_CONTROL ?? "127.0.0.1:9051",
+    torControlPassword: process.env.COBRA_TOR_CONTROL_PASSWORD ?? ""
   };
 }
 var CONFIG = loadConfig();
@@ -31732,7 +31736,10 @@ function proxyPrefix(via) {
   }
   fs.mkdirSync(CONFIG.lootDir, { recursive: true });
   const conf = path2.join(CONFIG.lootDir, `proxychains-${t.id}.conf`);
-  fs.writeFileSync(conf, ["[ProxyList]", `${t.socksVersion === 4 ? "socks4" : "socks5"} 127.0.0.1 ${t.port}`, ""].join("\n"), { mode: 384 });
+  // proxy_dns: resolve names through the tunnel as well — without it a
+  // hostname target is resolved on the OPERATOR box first, so internal names
+  // only the foothold can resolve die before the scan ever proxies.
+  fs.writeFileSync(conf, ["proxy_dns", "[ProxyList]", `${t.socksVersion === 4 ? "socks4" : "socks5"} 127.0.0.1 ${t.port}`, ""].join("\n"), { mode: 384 });
   return [pc, "-f", conf, "-q"];
 }
 var TOR_GATE_OFF = "TOR PROXY DISABLED: set COBRA_ENABLE_PROXY=1 on the server and restart. Own gate \u2014 exit-node egress is an independent axis from COBRA_ALLOW_INTERNET.";
@@ -31763,6 +31770,41 @@ function torSocksUrl() {
     throw new Error(`COBRA_PROXY must be socks5h://host:port (got "${CONFIG.proxyUrl}")`);
   }
   return `socks5://${m[1]}:${m[2]}`;
+}
+function torHostPort() {
+  if (!CONFIG.enableProxy) {
+    throw new Error(TOR_GATE_OFF);
+  }
+  const m = CONFIG.proxyUrl.match(/^socks5h?:\/\/([^:/]+):(\d+)$/);
+  if (!m) {
+    throw new Error(`COBRA_PROXY must be socks5h://host:port (got "${CONFIG.proxyUrl}")`);
+  }
+  return { host: m[1], port: m[2] };
+}
+// Routed nmap needs different flags than a direct scan:
+// - raw-socket scans (-sS, the default when root) bypass SOCKS proxies
+//   entirely — LD_PRELOAD hooks only intercept connect() — so a routed scan
+//   MUST be TCP connect (-sT), otherwise traffic leaves directly and a .onion
+//   target reports every port filtered ("tor seems broken" when it isn't).
+// - for tor, prefer nmap's native --proxies (tor's SocksPort accepts SOCKS4A
+//   with remote name resolution) over proxychains, whose hook is flaky with
+//   nmap's non-blocking connects.
+// - -T4 over tor/tunnels causes retransmit storms and ports flapping
+//   open↔filtered between retries; drop to -T3 and cap retries.
+// Returns null when the scan is direct.
+function nmapRoutedArgs(opts) {
+  const via = opts.via;
+  const routed = opts.tor || via !== void 0 && via !== null;
+  if (!routed)
+    return null;
+  if (opts.tor && via !== void 0 && via !== "" && via !== null) {
+    throw new Error("tor=1 and via=<tunnel> are mutually exclusive — pick one route.");
+  }
+  if (opts.tor) {
+    const { host, port } = torHostPort();
+    return { prefix: [], extra: ["-sT", "-T3", "--max-retries", "2", "--proxies", `socks4://${host}:${port}`] };
+  }
+  return { prefix: proxyPrefix(via === "" ? "" : via), extra: ["-sT", "-T3", "--max-retries", "2"] };
 }
 function resolveExecPrefix(opts) {
   if (opts.tor && opts.via !== void 0 && opts.via !== "") {
@@ -31817,33 +31859,37 @@ function registerReconTools(server) {
     via: external_exports.string().optional().describe("Tunnel id from tunnel_socks_start \u2014 route through that foothold via proxychains. Omit for direct."),
     tor: external_exports.boolean().optional().describe("true = route through the system tor daemon (COBRA_PROXY, COBRA_ENABLE_PROXY=1). Required for .onion targets. Mutually exclusive with via.")
   };
-  server.tool("recon_fast_scan", "Fast nmap scan (top ports, -T4 -F). Cheap first look. Output to loot file.", { ...targetArg, ...viaArg2 }, async ({ target, via, tor }) => {
+  server.tool("recon_fast_scan", "Fast nmap scan (top ports, -T4 -F; routed via/tor drops to -sT -T3). Cheap first look. Output to loot file.", { ...targetArg, ...viaArg2 }, async ({ target, via, tor }) => {
     const t = resolveTarget(target, tor);
     const nmap = requireCapability("nmap");
-    const prefix = resolveExecPrefix({ via, tor });
-    const r = await runToLoot("recon_fast_scan", [...prefix, nmap, "-n", "-Pn", "-T4", "-F", "--open", t]);
+    const routed = nmapRoutedArgs({ via, tor });
+    const argv = routed ? [...routed.prefix, nmap, "-n", "-Pn", ...routed.extra, "-F", "--open", t] : [nmap, "-n", "-Pn", "-T4", "-F", "--open", t];
+    const r = await runToLoot("recon_fast_scan", argv);
     return text2(resultText("recon_fast_scan", r));
   });
   server.tool("recon_full_scan", "Full TCP port scan (nmap -p-). Slower but complete. Output to loot file.", { ...targetArg, ...viaArg2 }, async ({ target, via, tor }) => {
     const t = resolveTarget(target, tor);
     const nmap = requireCapability("nmap");
-    const prefix = resolveExecPrefix({ via, tor });
-    const r = await runToLoot("recon_full_scan", [...prefix, nmap, "-n", "-Pn", "-p-", "--open", "-T4", t], { timeoutMs: 45 * 60 * 1e3 });
+    const routed = nmapRoutedArgs({ via, tor });
+    const argv = routed ? [...routed.prefix, nmap, "-n", "-Pn", ...routed.extra, "-p-", "--open", t] : [nmap, "-n", "-Pn", "-p-", "--open", "-T4", t];
+    const r = await runToLoot("recon_full_scan", argv, { timeoutMs: 45 * 60 * 1e3 });
     return text2(resultText("recon_full_scan", r));
   });
   server.tool("recon_service_scan", "Service/version detection (nmap -sV -sC). Run against discovered ports. Output to loot file.", { ports: external_exports.string().describe("Comma-separated ports, e.g. '22,80,443'"), ...targetArg, ...viaArg2 }, async ({ ports, target, via, tor }) => {
     const t = resolveTarget(target, tor);
     const nmap = requireCapability("nmap");
-    const prefix = resolveExecPrefix({ via, tor });
-    const r = await runToLoot("recon_service_scan", [...prefix, nmap, "-n", "-Pn", "-sV", "-sC", "-p", ports, t], { timeoutMs: 20 * 60 * 1e3 });
+    const routed = nmapRoutedArgs({ via, tor });
+    const argv = routed ? [...routed.prefix, nmap, "-n", "-Pn", "-sV", "-sC", ...routed.extra, "-p", ports, t] : [nmap, "-n", "-Pn", "-sV", "-sC", "-p", ports, t];
+    const r = await runToLoot("recon_service_scan", argv, { timeoutMs: 20 * 60 * 1e3 });
     return text2(resultText("recon_service_scan", r));
   });
   server.tool("recon_vuln_scan", "\u26A0\uFE0F SLOW + NOISY. nmap vulners script. Confirm the mission allows noise. Output to loot file.", { ...targetArg, ...viaArg2 }, async ({ target, via, tor }) => {
     const t = resolveTarget(target, tor);
     assertEgressOk("recon_vuln_scan", tor);
     const nmap = requireCapability("nmap");
-    const prefix = resolveExecPrefix({ via, tor });
-    const r = await runToLoot("recon_vuln_scan", [...prefix, nmap, "-Pn", "-sV", "--script", "vulners.nse", t], { timeoutMs: 30 * 60 * 1e3 });
+    const routed = nmapRoutedArgs({ via, tor });
+    const argv = routed ? [...routed.prefix, nmap, "-Pn", "-sV", ...routed.extra, "--script", "vulners.nse", t] : [nmap, "-Pn", "-sV", "--script", "vulners.nse", t];
+    const r = await runToLoot("recon_vuln_scan", argv, { timeoutMs: 30 * 60 * 1e3 });
     return text2(resultText("recon_vuln_scan", r));
   });
   server.tool("recon_udp_scan", "UDP scan (top 100 UDP ports). Requires sudo/root. Direct only \u2014 SOCKS tunnels carry TCP, so `via` is refused here. Output to loot file.", { ...targetArg, ...viaArg2 }, async ({ target, via, tor }) => {
@@ -31876,8 +31922,9 @@ function registerReconTools(server) {
   server.tool("recon_smb_enum", "SMB enumeration (nmap smb NSE: OS, shares, users). Output to loot file.", { ...targetArg, ...viaArg2 }, async ({ target, via, tor }) => {
     const t = resolveTarget(target, tor);
     const nmap = requireCapability("nmap");
-    const prefix = resolveExecPrefix({ via, tor });
-    const r = await runToLoot("recon_smb_enum", [...prefix, nmap, "-n", "-Pn", "-p445", "--script", "smb-os-discovery,smb-enum-shares,smb-enum-users", t]);
+    const routed = nmapRoutedArgs({ via, tor });
+    const argv = routed ? [...routed.prefix, nmap, "-n", "-Pn", ...routed.extra, "-p445", "--script", "smb-os-discovery,smb-enum-shares,smb-enum-users", t] : [nmap, "-n", "-Pn", "-p445", "--script", "smb-os-discovery,smb-enum-shares,smb-enum-users", t];
+    const r = await runToLoot("recon_smb_enum", argv);
     return text2(resultText("recon_smb_enum", r));
   });
 }
@@ -31898,6 +31945,48 @@ var viaArg = {
   tor: external_exports.boolean().optional().describe("true = route through the system tor daemon (COBRA_PROXY, COBRA_ENABLE_PROXY=1). Required for .onion targets. Mutually exclusive with via.")
 };
 function registerWebTools(server) {
+  server.tool("web_fetch", "Fetch a single URL (curl) — status line + headers + title in the summary, full response (headers+body) in the loot file. The cheap first check before noisier web tools. For .onion targets use tor=1: routes via socks5h (remote DNS, no proxychains) — this is the reliable replacement for hand-rolled curl in shell_run.", {
+    url: external_exports.string().describe("URL to fetch, e.g. http://target/ or http://<v3>.onion/"),
+    method: external_exports.string().optional().describe("HTTP method (default GET)"),
+    headers: external_exports.array(external_exports.string()).optional().describe("Extra request headers, each 'Name: value'"),
+    data: external_exports.string().optional().describe("Request body (curl --data; sets form Content-Type)"),
+    maxTime: external_exports.number().optional().describe("Seconds before giving up (default 120 with tor=1, else 30; max 600)"),
+    insecure: external_exports.boolean().optional().describe("true = curl -k (ignore TLS certificate errors)"),
+    follow: external_exports.boolean().optional().describe("true = curl -L (follow redirects)"),
+    ...viaArg
+  }, async ({ url: url2, method, headers, data, maxTime, insecure, follow, via, tor }) => {
+    assertNotUnroutedOnion(url2, tor);
+    assertInScope(hostFromUrl(url2));
+    if (tor && via !== void 0 && via !== "") {
+      throw new Error("tor=1 and via=<tunnel> are mutually exclusive — pick one route.");
+    }
+    const curl = requireCapability("curl");
+    let prefix = [];
+    let proxyArgs = [];
+    if (tor) {
+      const { host, port } = torHostPort();
+      // socks5h = the proxy resolves the hostname — the ONLY scheme that
+      // works for .onion (plain socks5:// resolves locally and fails).
+      proxyArgs = ["--proxy", `socks5h://${host}:${port}`];
+    } else {
+      prefix = resolveExecPrefix({ via });
+    }
+    const cap = Math.min(Math.max(Math.floor(maxTime ?? (tor ? 120 : 30)), 1), 600);
+    const argv = [...prefix, curl, "-sS", "-i", "--max-time", String(cap), ...proxyArgs];
+    if (insecure)
+      argv.push("-k");
+    if (follow)
+      argv.push("-L");
+    if (method)
+      argv.push("-X", method);
+    for (const h of headers ?? [])
+      argv.push("-H", h);
+    if (data !== void 0)
+      argv.push("--data", data);
+    argv.push(url2);
+    const r = await runToLoot("web_fetch", argv, { timeoutMs: cap * 1e3 + 3e4, maxLines: 25 });
+    return text3(resultText("web_fetch", r));
+  });
   server.tool("web_dir_brute", "Directory brute force (ffuf, fallback gobuster). Finds hidden paths. Output to loot file.", {
     url: external_exports.string().describe("Base URL, e.g. http://target/"),
     wordlist: external_exports.string().optional().describe("Wordlist path (default: common.txt if present)"),
@@ -31911,15 +32000,20 @@ function registerWebTools(server) {
     }
     const torSocks = tor ? torSocksUrl() : null;
     const prefix = torSocks ? [] : resolveExecPrefix({ via, tor });
+    // Tor circuits are slow (rendezvous alone can take 30s+): per-request
+    // timeouts at tool defaults (10s) mass-produce false negatives. Threads
+    // stay modest to avoid hammering one circuit.
+    const slowArgs = torSocks ? ["-timeout", "30", "-t", "20"] : [];
     const ffuf = capabilityPath("ffuf");
     if (ffuf) {
       const proxyArgs = torSocks ? ["-x", torSocks] : [];
-      const r2 = await runToLoot("web_dir_brute", [...prefix, ffuf, "-u", `${url2.replace(/\/$/, "")}/FUZZ`, "-w", wl, "-mc", "200,204,301,302,307,401,403", ...proxyArgs], { timeoutMs: 30 * 60 * 1e3 });
+      const r2 = await runToLoot("web_dir_brute", [...prefix, ffuf, "-u", `${url2.replace(/\/$/, "")}/FUZZ`, "-w", wl, "-mc", "200,204,301,302,307,401,403", ...slowArgs, ...proxyArgs], { timeoutMs: 30 * 60 * 1e3 });
       return text3(resultText("web_dir_brute", r2));
     }
     const gobuster = requireCapability("gobuster");
     const proxyArgs = torSocks ? ["--proxy", torSocks] : [];
-    const r = await runToLoot("web_dir_brute", [...prefix, gobuster, "dir", "-u", url2, "-w", wl, "-q", ...proxyArgs], { timeoutMs: 30 * 60 * 1e3 });
+    const gobSlow = torSocks ? ["--timeout", "30s", "-t", "20"] : [];
+    const r = await runToLoot("web_dir_brute", [...prefix, gobuster, "dir", "-u", url2, "-w", wl, "-q", ...gobSlow, ...proxyArgs], { timeoutMs: 30 * 60 * 1e3 });
     return text3(resultText("web_dir_brute", r));
   });
   server.tool("web_vuln_scan", "\u26A0\uFE0F NOISY. nikto web vulnerability scan. Output to loot file.", { url: external_exports.string().describe("Target URL"), ...viaArg }, async ({ url: url2, via, tor }) => {
@@ -31927,7 +32021,10 @@ function registerWebTools(server) {
     assertInScope(hostFromUrl(url2));
     const prefix = resolveExecPrefix({ via, tor });
     const nikto = requireCapability("nikto");
-    const r = await runToLoot("web_vuln_scan", [...prefix, nikto, "-h", url2], { timeoutMs: 30 * 60 * 1e3 });
+    // Routed (tor/tunnel): nikto's default per-request timeout is LAN-tuned;
+    // bump it or every check false-negatives on slow circuits.
+    const slowArgs = via !== void 0 || tor ? ["-timeout", "30"] : [];
+    const r = await runToLoot("web_vuln_scan", [...prefix, nikto, "-h", url2, ...slowArgs], { timeoutMs: 30 * 60 * 1e3 });
     return text3(resultText("web_vuln_scan", r));
   });
   server.tool("web_sql_inject", "SQL injection (sqlmap --batch). Provide a URL with an injectable parameter. Output to loot file.", {
@@ -31938,9 +32035,24 @@ function registerWebTools(server) {
   }, async ({ url: url2, level, risk, via, tor }) => {
     assertNotUnroutedOnion(url2, tor);
     assertInScope(hostFromUrl(url2));
-    const prefix = resolveExecPrefix({ via, tor });
+    if (tor && via !== void 0 && via !== "") {
+      throw new Error("tor=1 and via=<tunnel> are mutually exclusive — pick one route.");
+    }
     const sqlmap = requireCapability("sqlmap");
-    const r = await runToLoot("web_sql_inject", [...prefix, sqlmap, "-u", url2, "--batch", "--level", level ?? "1", "--risk", risk ?? "1", "--output-dir", "/tmp/sqlmap-out"], { timeoutMs: 45 * 60 * 1e3 });
+    // Tor: use sqlmap's native --proxy (socks5h = remote DNS) instead of
+    // LD_PRELOAD-hooking a Python process — far more reliable. Also cap the
+    // per-request timeout/retries so slow circuits don't stall the run.
+    let prefix = [];
+    let routeArgs = [];
+    if (tor) {
+      const { host, port } = torHostPort();
+      routeArgs = ["--proxy", `socks5h://${host}:${port}`, "--timeout", "30", "--retries", "2"];
+    } else {
+      prefix = resolveExecPrefix({ via });
+      if (via !== void 0)
+        routeArgs = ["--timeout", "20", "--retries", "2"];
+    }
+    const r = await runToLoot("web_sql_inject", [...prefix, sqlmap, "-u", url2, "--batch", "--level", level ?? "1", "--risk", risk ?? "1", ...routeArgs, "--output-dir", "/tmp/sqlmap-out"], { timeoutMs: 45 * 60 * 1e3 });
     return text3(resultText("web_sql_inject", r));
   });
 }
@@ -31963,7 +32075,10 @@ function registerCredsTools(server) {
     assertInScope(host);
     const prefix = resolveExecPrefix({ via, tor });
     const hydra = requireCapability("hydra");
-    const argv = [...prefix, hydra, "-t4", "-f", "-V", "-l", user, "-P", passlist];
+    // Over tor the circuit is the bottleneck: fewer parallel tasks + a longer
+    // response wait — 4 tasks racing one circuit mostly produces timeouts.
+    const pace = tor ? ["-t", "2", "-w", "30"] : via !== void 0 ? ["-t4", "-w", "30"] : ["-t4"];
+    const argv = [...prefix, hydra, ...pace, "-f", "-V", "-l", user, "-P", passlist];
     if (port)
       argv.push("-s", String(port));
     argv.push(`${service}://${host}`);
@@ -32871,6 +32986,18 @@ function registerShellTools(server) {
     }
     if (target)
       assertInScope(target);
+    // Onion tripwire: a bare .onion in a local command can never resolve —
+    // system DNS has no .onion — unless the command already routes through
+    // tor. Fail closed with the fix instead of a confusing "Could not resolve
+    // host". Escape hatch: pass target=<onion> (in scope) to acknowledge.
+    const onionHit = command.match(/[a-z2-7]{16,56}\.onion/i);
+    if (onionHit && !/socks5h|socks5-hostname|torsocks|proxychains/i.test(command)) {
+      const oh = onionHit[0].toLowerCase();
+      const acknowledged = target !== void 0 && target.toLowerCase() === oh;
+      if (!acknowledged) {
+        throw new Error(`UNROUTED .onion IN shell_run: "${oh}" — bash here has no tor routing and system DNS cannot resolve .onion; the command WILL fail. Fix: use web_fetch with tor=1 (preferred), or route the command yourself (torsocks <cmd> / proxychains4 <cmd> / curl --proxy socks5h://<host:port>). To run it as-is anyway, re-run with target="${oh}" (requires .onion in COBRA_ALLOWED_SCOPE).`);
+      }
+    }
     const timeoutS = Math.min(timeout ?? DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S);
     const r = await runSh(command, timeoutS * 1e3);
     const status = r.timedOut ? `TIMED OUT after ${timeoutS}s \u2014 partial output below` : r.rc === null ? "channel closed before the completion marker" : `exit ${r.rc}`;
@@ -33367,6 +33494,7 @@ Scope: ${"${SCOPE}"}
 - recon_whois <target>         whois \u2014 egress-gated (COBRA_ALLOW_INTERNET=1 or tor=1)
 - recon_smb_enum [t]           smb NSE enum
 - web_dir_brute <url> [wl]     ffuf/gobuster
+- web_fetch <url>              fetch one URL (status+headers+title) — tor=1 for .onion (socks5h, no proxychains)
 - web_vuln_scan <url>          \u26A0\uFE0F nikto
 - web_sql_inject <url>         sqlmap --batch
 - creds_brute <h> <s> <u> <wl> \u26A0\uFE0F hydra (throttled)
@@ -33387,6 +33515,10 @@ Scope: ${"${SCOPE}"}
 - via=<tunnel-id>              route recon/web/creds tools through a tunnel (proxychains)
 - tor=1                        route recon/web/creds + c2_gs_* through tor (COBRA_ENABLE_PROXY=1)
                                  .onion targets REQUIRE tor=1; add .onion to COBRA_ALLOWED_SCOPE
+                                 (routed nmap auto-switches to -sT -T3 --proxies; web_fetch/sqlmap
+                                 use native socks5h; slow-circuit timeouts pre-tuned)
+- tor_status [probe]           tor health: gate / SOCKS / control-port + optional active fetch
+- tor_new_circuit              rotate circuit (NEWNYM; needs ControlPort + COBRA_TOR_CONTROL_PASSWORD)
 - c2_gs_secret                 generate a gsocket secret (local RNG, no gate)
 - c2_gs_deploy [mode] [host..] gs beacon one-liner (+ optional ssh auto-deploy to /dev/shm)
 - c2_gs_shell <beacon> <cmd>   run a command through the relay to a shell beacon
@@ -33416,7 +33548,7 @@ Scope: ${"${SCOPE}"}
 - tradecraft_read <guide>      technique guide (05-stealth.md or just 05); reply header
                                    shows the abs tradecraft dir — vendor/ scripts source+run
                                    in one shell_run (e.g. ghostip)
-- playbook_read <name>         engagement playbook (recon-triage ... c2-gsocket)
+- playbook_read <name>         engagement playbook (recon-triage ... c2-gsocket, tor-onion)
 
 ## Missions
 - Missions are markdown files in the missions dir (next to the brain).
@@ -34082,6 +34214,137 @@ ${ok ? `\u{1F575}\uFE0F PID ${pid} hidden (verified in /proc/self/mounts). Clean
   });
 }
 
+// build/tools/tor.js
+function text15(s) {
+  return { content: [{ type: "text", text: s }] };
+}
+function torControlHostPort() {
+  const m = (CONFIG.torControl ?? "").match(/^([^:/]+):(\d+)$/);
+  if (!m) {
+    throw new Error(`COBRA_TOR_CONTROL must be host:port (got "${CONFIG.torControl}")`);
+  }
+  return { host: m[1], port: Number(m[2]) };
+}
+function probeTcp(host, port, timeoutMs = 3e3) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done)
+        return;
+      done = true;
+      sock.destroy();
+      resolve(ok);
+    };
+    const sock = net.connect({ host, port });
+    sock.setTimeout(timeoutMs, () => finish(false));
+    sock.once("connect", () => finish(true));
+    sock.once("error", () => finish(false));
+  });
+}
+// Minimal tor control-port conversation: AUTHENTICATE (hex-encoded password —
+// avoids quoting issues), one command, QUIT. Resolves the first reply line of
+// the command's response.
+function torControlCmd(command) {
+  const { host, port } = torControlHostPort();
+  if (!CONFIG.torControlPassword) {
+    return Promise.reject(new Error("COBRA_TOR_CONTROL_PASSWORD not set — tor_new_circuit needs ControlPort + HashedControlPassword in torrc (setup: playbook_read tor-onion)."));
+  }
+  const hex = Buffer.from(CONFIG.torControlPassword, "utf8").toString("hex");
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    let phase = 0;
+    let settled = false;
+    const finish = (err, reply) => {
+      if (settled)
+        return;
+      settled = true;
+      sock.destroy();
+      if (err)
+        reject(err);
+      else
+        resolve(reply);
+    };
+    const sock = net.connect({ host, port });
+    sock.setTimeout(5e3, () => finish(new Error(`tor control ${host}:${port} timed out — is ControlPort enabled?`)));
+    sock.once("error", (e) => finish(new Error(`tor control ${host}:${port}: ${e.message}`)));
+    sock.on("data", (d) => {
+      buf += d.toString();
+      if (!buf.includes("\n"))
+        return;
+      if (phase === 0) {
+        const line = buf.split("\n")[0];
+        if (!line.startsWith("250")) {
+          finish(new Error(`AUTHENTICATE refused: ${line.trim()} — check COBRA_TOR_CONTROL_PASSWORD matches torrc HashedControlPassword`));
+          return;
+        }
+        phase = 1;
+        buf = "";
+        sock.write(`${command}\r\nQUIT\r\n`);
+        return;
+      }
+      const reply = buf.split("\n").map((l) => l.trim()).filter((l) => l.length > 0 && !l.startsWith("250 closing"))[0] ?? "";
+      finish(null, reply);
+    });
+    sock.on("connect", () => {
+      sock.write(`AUTHENTICATE ${hex}\r\n`);
+    });
+  });
+}
+
+function registerTorTools(server) {
+  server.tool("tor_status", "Tor routing health check (ungated, read-only). Run FIRST when a tor-routed tool misbehaves — separates 'tor daemon down' from 'target down' from 'tool flags wrong'. Reports: COBRA_ENABLE_PROXY gate, SOCKS listener probe, tor binary version, control-port availability. Optional probe=<url> actively fetches through the SOCKS port (scope-checked; use an in-scope .onion to prove onion reachability).", {
+    probe: external_exports.string().optional().describe("URL to fetch through tor as a live check (scope-checked). Omit for passive checks only.")
+  }, async ({ probe }) => {
+    const lines = [];
+    lines.push(`gate COBRA_ENABLE_PROXY: ${CONFIG.enableProxy ? "on" : "OFF — tor=1 tool calls will refuse (set COBRA_ENABLE_PROXY=1 on the server and restart)"}`);
+    lines.push(`COBRA_PROXY: ${CONFIG.proxyUrl}`);
+    let socks = null;
+    try {
+      socks = torHostPort();
+    } catch (e) {
+      lines.push(`SOCKS config: ${e.message}`);
+    }
+    if (socks) {
+      const up = await probeTcp(socks.host, Number(socks.port));
+      lines.push(`SOCKS listener ${socks.host}:${socks.port}: ${up ? "reachable ✓" : "NOT REACHABLE ✗ — is tor running? (systemctl status tor)"}`);
+    }
+    try {
+      const { stdout } = await execFileP("tor", ["--version"]);
+      lines.push(`tor binary: ${String(stdout).split("\n")[0]}`);
+    } catch {
+      lines.push("tor binary: not found on PATH");
+    }
+    try {
+      const c = torControlHostPort();
+      const up = await probeTcp(c.host, c.port);
+      lines.push(`control port ${c.host}:${c.port}: ${up ? "reachable ✓ (tor_new_circuit available" + (CONFIG.torControlPassword ? "" : " once COBRA_TOR_CONTROL_PASSWORD is set") + ")" : "closed — tor_new_circuit needs ControlPort in torrc (setup: playbook_read tor-onion)"}`);
+    } catch (e) {
+      lines.push(`control port: ${e.message}`);
+    }
+    if (probe) {
+      const { host, port } = torHostPort();
+      const ph = hostFromUrl(probe);
+      assertInScope(ph);
+      const curl = requireCapability("curl");
+      const r = await runToLoot("tor_status_probe", [curl, "-sS", "-o", "/dev/null", "-w", "HTTP %{http_code} in %{time_total}s", "--max-time", "45", "--proxy", `socks5h://${host}:${port}`, probe], { timeoutMs: 6e4 });
+      lines.push(`probe ${ph}: ${r.exitCode === 0 ? r.summary.trim() + " ✓" : `FAILED (curl exit ${r.exitCode}) ✗ — circuit or target down; retry once, then tor_new_circuit`}`);
+      lines.push(`📁 probe output: ${r.lootFile}`);
+    }
+    return text15("## tor_status\n\n" + lines.join("\n"));
+  });
+
+  server.tool("tor_new_circuit", "Rotate the tor circuit (NEWNYM via the control port). Use when EVERY tor-routed call suddenly fails — a bad exit/rendezvous circuit poisons results until it ages out. Requires COBRA_ENABLE_PROXY=1 + ControlPort with COBRA_TOR_CONTROL_PASSWORD (setup: playbook_read tor-onion). Tor rate-limits NEWNYM to once per 10s; new circuits apply to subsequent connections only.", {}, async () => {
+    if (!CONFIG.enableProxy) {
+      throw new Error(TOR_GATE_OFF);
+    }
+    const reply = await torControlCmd("SIGNAL NEWNYM");
+    if (reply.startsWith("250")) {
+      return text15("🔁 NEWNYM accepted — subsequent connections build fresh circuits (in-flight ones keep the old circuit).");
+    }
+    throw new Error(`NEWNYM refused: ${reply} — tor rate-limits NEWNYM to once per 10s; wait and retry.`);
+  });
+}
+
 // build/index.js
 async function main() {
   await probeCapabilities();
@@ -34100,6 +34363,7 @@ async function main() {
   registerC2Tools(server);
   registerStealthTools(server);
   registerShellTools(server);
+  registerTorTools(server);
   registerOpsTools(server);
   registerProfileTools(server);
   registerBrainTools(server);
