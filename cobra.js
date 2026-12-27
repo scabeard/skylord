@@ -17092,7 +17092,7 @@ OPTIONS
   --max-tokens <n>    Max tokens per completion (default 16384)
   --save-key          (setup) persist the key to ~/.config/cobra/credentials (0600)
   --server-command <c>  Override MCP server executable
-  --server-args <a>     Override MCP server args (space-separated)
+  --server-args <a>     Override MCP server args (NUL-separated)
   -h, --help          Show this help
 
 EXAMPLES
@@ -17102,8 +17102,15 @@ EXAMPLES
   cobra mission brain/missions/htb-blue.mission.md --model kwaipilot/kat-coder-pro-v2.5
   cobra chat
 `;
-async function connectMcp(overrides) {
-  const { key } = await resolveApiKey({ explicit: flagStr(currentFlags, "api-key") });
+async function connectMcp(overrides, { needKey = true } = {}) {
+  // `tools`/`doctor` never touch the LLM, so they must work keyless (GUI
+  // parity: the console only demands a key when a run actually starts).
+  let key = "";
+  try {
+    ({ key } = await resolveApiKey({ explicit: flagStr(currentFlags, "api-key"), allowPrompt: needKey }));
+  } catch (err) {
+    if (needKey) throw err;
+  }
   const cfg = loadConfig(key, overrides);
   const mcp = new CobraMcp(cfg.server);
   const sp = new Spinner("starting cobra-mcp server\u2026");
@@ -17168,7 +17175,7 @@ async function confirm(q) {
   }));
 }
 async function cmdTools(overrides) {
-  const { mcp } = await connectMcp(overrides);
+  const { mcp } = await connectMcp(overrides, { needKey: false });
   try {
     const tools = await mcp.listTools();
     process.stdout.write(`
@@ -17193,7 +17200,7 @@ async function cmdDoctor(overrides) {
     ui.err(err instanceof Error ? err.message : String(err));
   }
   try {
-    const { mcp } = await connectMcp(overrides);
+    const { mcp } = await connectMcp(overrides, { needKey: false });
     const tools = await mcp.listTools();
     ui.ok(`MCP server up \u2014 ${tools.length} tools available`);
     const target = await mcp.readResource("cobra://target").catch(() => "(unavailable)");

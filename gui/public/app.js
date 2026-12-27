@@ -197,15 +197,18 @@ function syncRunButtons() { $("btn-run").disabled = state.running; $("btn-stop")
 async function loadMissions() {
   try {
     const { missions } = await api("/api/missions");
+    // TEMPLATE.mission.md is documentation, not a runnable/editable mission —
+    // keep it out of both dropdowns (the server already blocks overwrite/delete).
+    const usable = missions.filter((m) => m !== "TEMPLATE.mission.md");
     const sel = $("mission-select");
     const prev = sel.value;
     sel.innerHTML = `<option value="">— ad-hoc task —</option>` +
-      missions.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      usable.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
     sel.value = prev;
     const ml = $("mise-load");
     const prevMl = ml.value;
     ml.innerHTML = `<option value="">— new mission —</option>` +
-      missions.filter((m) => m !== "TEMPLATE.mission.md").map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+      usable.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
     ml.value = prevMl;
   } catch { /* noop */ }
 }
@@ -235,7 +238,7 @@ function missionToForm(m) {
     if (val && ![...sel.options].some((o) => o.value === val)) sel.add(new Option(val, val)); // preserve odd hand-written values
     sel.value = val || dflt;
   };
-  $("mise-name").value = !m.name || m.name === "<NAME>" ? "" : m.name;
+  $("mise-name").value = !m.name || /^<name>$/i.test(m.name) ? "" : m.name;
   $("mise-objective").value = m.objective ?? "";
   $("mise-criteria").value = (m.criteria ?? []).join("\n");
   $("mise-targets").value = (m.targets ?? []).join("\n");
@@ -256,7 +259,7 @@ async function loadMissionIntoForm(file) {
   try {
     const { content } = await api(`/api/missions/file?name=${encodeURIComponent(file)}`);
     const m = markdownToMission(content, file.replace(/\.mission\.md$/, ""));
-    if (!m.name || m.name === "<NAME>") m.name = file.replace(/\.mission\.md$/, "");
+    if (!m.name || /^<name>$/i.test(m.name)) m.name = file.replace(/\.mission\.md$/, "");
     missionToForm(m);
     miseStatus(`loaded ${file}`);
   } catch (e) { miseStatus(`load failed: ${e.message}`, true); }
@@ -294,11 +297,19 @@ async function startRun() {
   const missionFile = $("mission-select").value || null;
   const task = $("task-input").value.trim();
   if (!missionFile && !task) { addEvt("evt-error", "NO TASK", "Enter a task or pick a mission file."); return; }
+  // Optimistically lock the buttons — run_started arrives over SSE asynchronously,
+  // and a fast double-click would otherwise fire a second POST that the server
+  // refuses with a confusing "a run is already active" error.
+  state.running = true; syncRunButtons();
   // persist routing choice so the backend router uses it
   await api("/api/settings", { method: "PUT", body: { routing: { policy: $("policy-select").value, fixedTier: $("tier-select").value } } }).catch(() => {});
   try {
     await api("/api/run", { method: "POST", body: missionFile ? { missionFile } : { task } });
-  } catch (e) { addEvt("evt-error", "RUN REFUSED", e.message); }
+  } catch (e) {
+    state.running = false; syncRunButtons();
+    addEvt("evt-error", "RUN REFUSED", e.message);
+    refreshStatus(); // ground-truth re-sync (covers "already active" refusals)
+  }
 }
 
 async function applyMcpEnv() {
@@ -315,6 +326,27 @@ async function applyMcpEnv() {
     addEvt("evt-model", "MCP RESTARTED", `${r.tools} tools registered`);
     loadTools(); refreshStatus();
   } catch (e) { addEvt("evt-error", "MCP RESTART FAILED", e.message); }
+}
+
+async function runDoctor() {
+  // CLI `cobra doctor` parity — on-demand preflight (never on the 10s poll).
+  addEvt("evt-model", "⚕ DOCTOR", "running preflight…");
+  try {
+    const d = await api("/api/doctor");
+    const lines = [
+      `key:    ${d.openrouterKey.set ? `✔ (${d.openrouterKey.source})` : "✖ unset — agent runs will refuse (Settings)"}`,
+      `mcp:    ${d.mcp.connected ? `✔ ${d.mcp.tools} tools` : `✖ down${d.mcp.lastError ? `: ${d.mcp.lastError}` : ""}`}`
+    ];
+    if (d.target) lines.push(`target: ${d.target}`);
+    if (d.tor) {
+      lines.push(d.tor.error
+        ? `tor:    ⚠ ${d.tor.error}`
+        : `tor:    gate ${d.tor.gate} · SOCKS ${d.tor.socks} · control ${d.tor.control} — ${d.tor.ready ? "ready for .onion work" : "not tor-ready (playbook: tor-onion)"}`);
+    }
+    addEvt("evt-model", "⚕ DOCTOR", lines.join("\n"));
+    if (d.mcp.connected && d.tor && !d.tor.error)
+      $("mcp-info").textContent = `${d.mcp.tools} tools · tor: gate ${d.tor.gate} · SOCKS ${d.tor.socks} · control ${d.tor.control}`;
+  } catch (e) { addEvt("evt-error", "DOCTOR FAILED", e.message); }
 }
 
 /* ---------------- right tabs ---------------- */
@@ -365,6 +397,7 @@ async function loadLoot(rel) {
   try {
     const { entries, path } = await api(`/api/loot?path=${encodeURIComponent(rel)}`);
     $("loot-path").textContent = `/${path || ""}`;
+    $("loot-view").textContent = ""; // clear stale file content when browsing directories
     const ul = $("loot-list");
     ul.innerHTML = "";
     if (path) {
@@ -400,7 +433,7 @@ function renderToolList(tools) {
   const q = $("tool-filter").value.toLowerCase();
   const ul = $("tool-list");
   ul.innerHTML = "";
-  for (const t of tools.filter((t) => !q || t.name.includes(q))) {
+  for (const t of tools.filter((t) => !q || t.name.toLowerCase().includes(q))) {
     const li = document.createElement("li");
     li.textContent = t.name;
     li.title = t.description ?? "";
@@ -488,10 +521,18 @@ async function openSettings() {
 }
 
 async function saveSettings() {
+  // Blank/invalid numbers fall back instead of silently becoming 0 — Number("")
+  // is 0, which previously turned an untouched temperature field into temp=0.
+  const numOr = (id, fallback) => {
+    const raw = $(id).value.trim();
+    if (raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  };
   const body = { providers: {}, tiers: {}, agent: {
-    maxTurns: Number($("cfg-maxturns").value) || 40,
-    temperature: Number($("cfg-temperature").value),
-    maxTokens: Number($("cfg-maxtokens").value) || 16384
+    maxTurns: numOr("cfg-maxturns", 40),
+    temperature: numOr("cfg-temperature", state.settings?.agent?.temperature ?? 0.2),
+    maxTokens: numOr("cfg-maxtokens", 16384)
   }, chameleon: {
     headers: $("cfg-cham-headers").checked,
     veil: $("cfg-cham-veil").checked
@@ -524,8 +565,17 @@ function init() {
   setInterval(refreshStatus, 10000);
 
   $("btn-run").addEventListener("click", startRun);
-  $("btn-stop").addEventListener("click", () => api("/api/run/stop", { method: "POST" }).catch(() => {}));
+  $("btn-stop").addEventListener("click", async () => {
+    // The abort only lands at the next turn boundary (an LLM call can take a
+    // while) — acknowledge the click so Stop doesn't look dead. Button state
+    // itself flips when the real run_finished event arrives.
+    try {
+      await api("/api/run/stop", { method: "POST" });
+      addEvt("evt-checkpoint", "■ STOP REQUESTED", "abort lands at the next turn boundary — waiting for the agent loop…");
+    } catch (e) { addEvt("evt-error", "STOP FAILED", e.message); }
+  });
   $("btn-mcp-restart").addEventListener("click", applyMcpEnv);
+  $("btn-doctor").addEventListener("click", runDoctor);
   $("btn-settings").addEventListener("click", openSettings);
   $("btn-save-settings").addEventListener("click", saveSettings);
   $("btn-close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));

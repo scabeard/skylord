@@ -784,6 +784,32 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, { ok: true, tools: mcp.tools.length });
   }
 
+  if (p === "/api/doctor" && req.method === "GET") {
+    // CLI `cobra doctor` parity: key source, MCP health, active target, tor
+    // readiness (tor_status is ungated/read-only). On-demand only — the 10s
+    // /api/status poll must never spawn tool calls.
+    const { key, source } = resolveKey("openrouter");
+    const report = {
+      openrouterKey: { set: Boolean(key), source },
+      mcp: { connected: mcp.connected, tools: mcp.tools.length, lastError: mcp.lastError }
+    };
+    if (mcp.connected) {
+      try {
+        const r = await mcp.readResource("cobra://target");
+        report.target = (r?.contents ?? []).map((c) => c.text ?? "").join("\n").trim();
+      } catch { report.target = "(unavailable)"; }
+      try {
+        const r = await mcp.callTool("tor_status", {}, 30000);
+        const txt = toolText(r);
+        const gate = /COBRA_ENABLE_PROXY: (\S+)/.exec(txt)?.[1] ?? "?";
+        const socks = /SOCKS listener [^:\n]+:\d+: (\S+)/.exec(txt)?.[1] ?? "?";
+        const control = /control port [^:\n]+:\d+: (\S+)/.exec(txt)?.[1] ?? "?";
+        report.tor = { gate, socks, control, ready: gate === "on" && socks === "reachable", raw: txt };
+      } catch (e) { report.tor = { error: e.message }; }
+    }
+    return sendJson(res, 200, report);
+  }
+
   if (p === "/api/brain" && req.method === "GET") {
     const brainPath = CONFIG.server.env.COBRA_BRAIN_PATH;
     let content = "";

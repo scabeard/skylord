@@ -56,7 +56,10 @@
         <label><input type="checkbox" id="gate-shell"> Local shell</label>
         <label><input type="checkbox" id="gate-proxy"> Tor proxy</label>
       </div>
-      <button id="btn-mcp-restart" class="ghost">↻ Apply &amp; restart MCP</button>
+      <div class="row">
+        <button id="btn-mcp-restart" class="ghost">↻ Apply &amp; restart MCP</button>
+        <button id="btn-doctor" class="ghost" title="Preflight: key source, MCP health, active target, tor readiness (cobra doctor parity)">⚕ Doctor</button>
+      </div>
       <div id="mcp-info" class="muted small"></div>
     </section>
 

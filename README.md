@@ -38,7 +38,10 @@ node cobra.js mission brain/missions/hunter.mission.md
 
 ## Scope & gates (server env)
 
-Set via the GUI's MCP panel, `~/.config/skylord/config.json`, or env:
+Set via the GUI's MCP panel (scope + the four gates), `~/.config/skylord/config.json`
+(`server.env`), or env. Note: both clients spawn the server with a **whitelisted
+env** — shell env only reaches `cobra-mcp.js` when you run it directly, so knobs
+without a GUI field (e.g. the tor control pair) must go in `config.json → server.env`.
 
 | Knob | Meaning |
 |---|---|

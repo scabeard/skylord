@@ -45,7 +45,9 @@ missing tools degrade per-tool in the capabilities view.
   (internet / tunnels / shell / tor), apply & restart the server. Empty scope =
   deny-all, shown as a warning pill. The **shell gate defaults ON** (the agent
   needs `shell_run` to improvise payloads); untick to disable. Saved config
-  always wins over defaults.
+  always wins over defaults. The **⚕ Doctor** button runs the CLI `doctor`
+  preflight on demand: key source, MCP health, active target, and tor readiness
+  via `tor_status` (ungated/read-only — never on the 10s status poll).
 - **Brain / Loot / Tools tabs** — live brain view (auto-refreshes on brain_write),
   loot file browser, and a tool playground that calls any of the 65 MCP tools
   directly (server gates still apply).
